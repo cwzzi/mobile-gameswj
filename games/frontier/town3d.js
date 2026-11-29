@@ -453,18 +453,49 @@ function t3BuildScene(town) {
     track(new THREE.MeshLambertMaterial({ color: era === 4 ? 0x5c6458 : era === 1 ? 0xa89468 : 0x567a3e })));
   outer.position.set(0, -0.06, 0); outer.receiveShadow = true; scene.add(outer);
 
+  // 노면·보도·광장 PBR 질감 보조 셰이더 (미세 골재 입자 + 연석 가장자리 접지 음영 + 낮 햇빛/밤 가로등 반사광)
+  function t3PaveMat(map, sheen, isRoad) {
+    const m = track(new THREE.MeshLambertMaterial({ map }));
+    m.onBeforeCompile = sh => {
+      sh.uniforms.uSunDir = R3D.uSunDir || { value: new THREE.Vector3(0.4, 0.7, 0.5) };
+      sh.uniforms.uSunCol = R3D.uSunCol || { value: new THREE.Color(1, 0.95, 0.88) };
+      sh.uniforms.uWin = R3D.uWin || { value: 0 };
+      sh.vertexShader = 'varying vec3 vPW;\nvarying vec3 vPMV;\n' + sh.vertexShader
+        .replace('#include <project_vertex>', '#include <project_vertex>\n  vPW = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vPMV = -mvPosition.xyz;');
+      sh.fragmentShader = 'uniform vec3 uSunDir, uSunCol;\nuniform float uWin;\nvarying vec3 vPW;\nvarying vec3 vPMV;\n' + sh.fragmentShader
+        .replace('#include <color_fragment>', `#include <color_fragment>
+  { float grn = fract(sin(dot(floor(vPW.xz * 18.0), vec2(12.9898, 78.233))) * 43758.5453);
+    diffuseColor.rgb *= 0.95 + grn * 0.10;
+    ${isRoad ? 'float gutter = smoothstep(3.35, 4.18, abs(vPW.x)) * step(12.2, abs(vPW.z)); diffuseColor.rgb *= 1.0 - gutter * 0.22;' : ''} }`)
+        .replace('#include <output_fragment>', `{
+  vec3 wV = normalize((vec4(normalize(vPMV), 0.0) * viewMatrix).xyz);
+  vec3 sD = normalize(uSunDir);
+  float g1 = sin(vPW.x * 9.0 + cos(vPW.z * 7.0)) * 0.035, g2 = cos(vPW.z * 11.0 + sin(vPW.x * 8.0)) * 0.035;
+  vec3 wN = normalize(vec3(g1, 1.0, g2));
+  vec3 wH = normalize(wV + sD);
+  float sp = pow(max(dot(wN, wH), 0.0), 28.0) * max(sD.y, 0.0);
+  float nFres = pow(1.0 - max(wV.y, 0.0), 3.0) * clamp(uWin * 0.5, 0.0, 1.0);
+  outgoingLight += (uSunCol * sp + vec3(1.0, 0.68, 0.36) * nFres * 0.28) * ${sheen.toFixed(2)};
+}
+#include <output_fragment>`);
+    };
+    m.customProgramCacheKey = () => 't3pave1|' + sheen.toFixed(2) + (isRoad ? 'R' : 'S');
+    return m;
+  }
+
   // 2) 중앙 대로 + 동서 교차로
+  const roadSheen = era === 4 ? 0.42 : era >= 2 ? 0.30 : 0.16;
   const roadTex = t3RoadTex(era).clone(); roadTex.needsUpdate = true; roadTex.repeat.set(1, (L * 2) / 8.4); track(roadTex);
-  const road = new THREE.Mesh(track(new THREE.PlaneGeometry(ROAD_HW * 2, L * 2).rotateX(-Math.PI / 2)), track(new THREE.MeshLambertMaterial({ map: roadTex })));
+  const road = new THREE.Mesh(track(new THREE.PlaneGeometry(ROAD_HW * 2, L * 2).rotateX(-Math.PI / 2)), t3PaveMat(roadTex, roadSheen, true));
   road.receiveShadow = true; scene.add(road);
 
   const crossTex = t3RoadTex(era).clone(); crossTex.needsUpdate = true; crossTex.repeat.set(1, (W_CROSS * 2) / 8.4); track(crossTex);
-  const cross = new THREE.Mesh(track(new THREE.PlaneGeometry(ROAD_HW * 2, W_CROSS * 2).rotateX(-Math.PI / 2).rotateY(Math.PI / 2)), track(new THREE.MeshLambertMaterial({ map: crossTex })));
+  const cross = new THREE.Mesh(track(new THREE.PlaneGeometry(ROAD_HW * 2, W_CROSS * 2).rotateX(-Math.PI / 2).rotateY(Math.PI / 2)), t3PaveMat(crossTex, roadSheen, false));
   cross.position.y = 0.008; cross.receiveShadow = true; scene.add(cross);
 
   // 3) 중앙 광장
   const plazaTex = t3PlazaTex(era).clone(); plazaTex.needsUpdate = true; plazaTex.repeat.set(5, 5); track(plazaTex);
-  const plaza = new THREE.Mesh(track(new THREE.PlaneGeometry(24, 24).rotateX(-Math.PI / 2)), track(new THREE.MeshLambertMaterial({ map: plazaTex })));
+  const plaza = new THREE.Mesh(track(new THREE.PlaneGeometry(24, 24).rotateX(-Math.PI / 2)), t3PaveMat(plazaTex, era >= 2 ? 0.34 : 0.18, false));
   plaza.position.y = 0.015; plaza.receiveShadow = true; scene.add(plaza);
 
   // 4) 횡단보도 + 근대 바닥 신호등 LED
@@ -490,7 +521,7 @@ function t3BuildScene(town) {
   const curbMat = track(new THREE.MeshLambertMaterial({ color: cfg.curb }));
   function addSidewalk(cx, cz, w, d, flipU) {
     const st = t3SidewalkTex(era).clone(); st.needsUpdate = true; st.repeat.set(flipU ? -1 : 1, d / 5.4); track(st);
-    const topMat = track(new THREE.MeshLambertMaterial({ map: st }));
+    const topMat = t3PaveMat(st, era >= 2 ? 0.26 : 0.12, false);
     const box = new THREE.Mesh(track(new THREE.BoxGeometry(w, SIDE_H, d)), [curbMat, curbMat, topMat, curbMat, curbMat, curbMat]);
     box.position.set(cx, SIDE_H / 2, cz); box.receiveShadow = true; scene.add(box);
   }
@@ -502,7 +533,7 @@ function t3BuildScene(town) {
   const cSideLen = W_CROSS - 12;
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
     const st = t3SidewalkTex(era).clone(); st.needsUpdate = true; st.repeat.set(cSideLen / 5.4, 1); track(st);
-    const tm = track(new THREE.MeshLambertMaterial({ map: st }));
+    const tm = t3PaveMat(st, era >= 2 ? 0.26 : 0.12, false);
     const m = new THREE.Mesh(track(new THREE.BoxGeometry(cSideLen, SIDE_H, 4.6)), [curbMat, curbMat, tm, curbMat, curbMat, curbMat]);
     m.position.set(sx * (12 + cSideLen / 2), SIDE_H / 2, sz * (ROAD_HW + 2.3)); m.receiveShadow = true; scene.add(m);
   }
@@ -777,7 +808,21 @@ function t3BuildScene(town) {
     }
   }
 
-  // 원경 스카이라인 실루엣
+  // 원경 산세 능선(360도 병풍) + 근세/근대 도시 스카이라인 + 거리 상공 장식(중세·근세 만국기 / 근대 전신주·전선)
+  {
+    const mtnCol = era === 1 ? '#8c7d62' : era === 4 ? '#58685e' : '#4f6c50';
+    const mtnCol2 = era === 1 ? '#a49376' : era === 4 ? '#6c7c78' : '#648066';
+    const mtnMat1 = track(new THREE.MeshLambertMaterial({ color: mtnCol }));
+    const mtnMat2 = track(new THREE.MeshLambertMaterial({ color: mtnCol2 }));
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2 + r() * 0.08, dist = 128 + (i % 2) * 20 + r() * 14;
+      const rad = 22 + r() * 18, h = 18 + r() * 26 + (Math.abs(Math.cos(a)) > 0.7 ? 10 : 0);
+      const peak = new THREE.Mesh(track(new THREE.ConeGeometry(rad, h, 6)), i % 2 ? mtnMat2 : mtnMat1);
+      peak.position.set(Math.sin(a) * dist, h * 0.42 - 2, Math.cos(a) * dist);
+      peak.rotation.y = r() * 3.14; peak.scale.set(1.35, 1, 0.95);
+      scene.add(peak);
+    }
+  }
   if (era >= 3) {
     const skyBldMat = track(new THREE.MeshLambertMaterial({ color: era === 4 ? '#7c8694' : '#8a8278' }));
     for (let i = 0; i < 18; i++) {
@@ -785,6 +830,47 @@ function t3BuildScene(town) {
       const w = 10 + r() * 14, d = 10 + r() * 14, h = (era === 4 ? 18 : 12) + r() * (era === 4 ? 26 : 12);
       const m = new THREE.Mesh(track(new THREE.BoxGeometry(w, h, d)), skyBldMat);
       m.position.set(Math.sin(a) * dist, h / 2, Math.cos(a) * dist); scene.add(m);
+    }
+  }
+  if (era === 2 || era === 3) {
+    // 중세·근세 장터 거리 상공 깃발 줄 (대로 위 활기찬 공간감)
+    const ropeMat = track(new THREE.MeshBasicMaterial({ color: 0x3a2e22 }));
+    const pCols = ['#d9483b', '#f2c14e', '#3c78b8', '#489e64', '#f6efe0'];
+    const pMats = pCols.map(c => track(new THREE.MeshLambertMaterial({ color: c, side: THREE.DoubleSide })));
+    const pGeo = track(new THREE.ConeGeometry(0.28, 0.62, 3)); pGeo.rotateX(Math.PI);
+    const spanX = (ROAD_HW + SIDE_W - 0.5) * 2;
+    for (const rz of [22, -22]) {
+      if (Math.abs(rz) > L - 16) continue;
+      const rope = new THREE.Mesh(track(new THREE.BoxGeometry(spanX, 0.03, 0.03)), ropeMat);
+      rope.position.set(0, 6.3, rz); scene.add(rope);
+      for (let k = -7; k <= 7; k++) {
+        const px = k * (spanX / 16), sag = (1 - (k / 7.5) ** 2) * 0.42;
+        const pm = new THREE.Mesh(pGeo, pMats[(k + 20) % pMats.length]);
+        pm.position.set(px, 6.3 - sag - 0.28, rz); scene.add(pm);
+      }
+    }
+  } else if (era === 4) {
+    // 근대 전신주 & 공중 전선 (서울 러시 감성 디테일)
+    const poleM = track(new THREE.MeshLambertMaterial({ color: '#38322c' }));
+    const wireM = track(new THREE.MeshBasicMaterial({ color: 0x1e2228 }));
+    const poleZs = [];
+    for (let pz = gateZ - 10; pz >= keepZ + 12; pz -= 18) if (Math.abs(pz) > 10) poleZs.push(pz);
+    const px = -(ROAD_HW + SIDE_W - 0.35);
+    for (let i = 0; i < poleZs.length; i++) {
+      const pz = poleZs[i];
+      const pole = new THREE.Mesh(track(new THREE.CylinderGeometry(0.11, 0.15, 7.6, 7)), poleM);
+      pole.position.set(px, SIDE_H + 3.8, pz); pole.castShadow = true; scene.add(pole);
+      for (const ay of [6.8, 7.35]) {
+        const arm = new THREE.Mesh(track(new THREE.BoxGeometry(1.35, 0.08, 0.08)), poleM);
+        arm.position.set(px + 0.2, SIDE_H + ay, pz); scene.add(arm);
+      }
+      if (i > 0) {
+        const dz = poleZs[i - 1] - pz, cz = (poleZs[i - 1] + pz) * 0.5;
+        for (const [ox, oy] of [[-0.25, 7.35], [0.55, 7.35], [0.2, 6.8]]) {
+          const w = new THREE.Mesh(track(new THREE.BoxGeometry(0.022, 0.022, dz)), wireM);
+          w.position.set(px + ox, SIDE_H + oy - 0.08, cz); scene.add(w);
+        }
+      }
     }
   }
 
@@ -1017,24 +1103,31 @@ function t3BuildScene(town) {
 // ---------- 진입 / 퇴장 ----------
 let t3ExitGrace = 0;
 
-function enterTown(town) {
+function enterTown(town, keepState) {
   if (!USE3D || !town || !S) return;
   if (MODE === 'battle') return;
   if (typeof FREE !== 'undefined' && FREE && typeof freeSet === 'function') freeSet(false);
-  auto = null; actHeld = false; paused = false;
+  auto = null; actHeld = false; if (!keepState) paused = false;
+  const prevRet = keepState && keepState.returnPos ? keepState.returnPos : (T3 && T3.returnPos ? T3.returnPos : (S.player ? { x: S.player.x, y: S.player.y } : null));
   if (T3) exitTown(true);
   T3 = t3BuildScene(town);
+  T3.aver = (typeof A3D !== 'undefined' ? A3D.ver : 0) * 100 + (typeof RA !== 'undefined' ? RA.ver : 0);
+  T3.returnPos = prevRet;
+  if (keepState) {
+    for (const k of ['px', 'pz', 'py', 'pYaw', 'camYaw', 'camPitch', 'camBack', 'sprint', 'greeted']) if (keepState[k] !== undefined) T3[k] = keepState[k];
+    if (keepState.mounted !== undefined && T3.canRide) T3.mounted = keepState.mounted;
+  }
   MODE = 'town';
   document.body.classList.add('town');
   document.body.classList.remove('tp', 'free');
   lookHook = t3Look;
-  banner(`🏘️ ${town.name} ${eraCur().town}`, 'WASD/조이스틱 이동 · 끌기 시선 · E/탭 대화 및 시설 이용', 2.6);
+  if (!keepState) banner(`🏘️ ${town.name} ${eraCur().town}`, 'WASD/조이스틱 이동 · 끌기 시선 · E 대화/이용 · T/ESC 월드로', 2.6);
   t3Resize();
 }
 
-function exitTown(silent) {
+function exitTown(silent, restorePos) {
   if (!T3) return;
-  const town = T3.town;
+  const town = T3.town, ret = T3.returnPos;
   for (const c of T3.citizens) if (c.m.dispose) c.m.dispose();
   for (const g of T3.guards) if (g.m.dispose) g.m.dispose();
   for (const v of T3.vehicles) if (v.horse && v.horse.dispose) v.horse.dispose();
@@ -1052,12 +1145,16 @@ function exitTown(silent) {
   if ($('townRideBtn')) $('townRideBtn').style.display = 'none';
   if ($('townRunBtn')) $('townRunBtn').classList.remove('on');
   if (!silent && town && S && S.player) {
-    const r = 3.1 + townLevel(town) * 0.65;
-    const nx = (town.x + 0.5) * T, ny = (town.y + 0.5 + r) * T;
-    if (passable(nx, ny)) { S.player.x = nx; S.player.y = ny; }
+    if (restorePos && ret && passable(ret.x, ret.y)) {
+      S.player.x = ret.x; S.player.y = ret.y;
+    } else {
+      const r = 3.1 + townLevel(town) * 0.65;
+      const nx = (town.x + 0.5) * T, ny = (town.y + 0.5 + r) * T;
+      if (passable(nx, ny)) { S.player.x = nx; S.player.y = ny; }
+    }
     t3ExitGrace = 3.5;
     if (typeof freeInTown !== 'undefined') freeInTown = false;
-    banner('🗺️ 오픈월드', `${town.name} 밖으로 나왔습니다`, 1.6);
+    banner('🗺️ 오픈월드', `${town.name} 거리에서 돌아왔습니다`, 1.6);
   }
 }
 
@@ -1423,16 +1520,29 @@ tapHooks.push((sx, sy) => {
 });
 
 keyHooks.push((k, down) => {
-  if (!down || MODE !== 'town' || !T3 || paused) return;
+  if (!down || paused) return;
+  // T 키: 월드 ↔ 마을 거리 시점 수동 전환 토글
+  if (k === 't') {
+    if (MODE === 'town' && T3) exitTown(false, true);
+    else if (MODE === 'world' && typeof requestEnterTown === 'function') requestEnterTown();
+    return;
+  }
+  if (MODE !== 'town' || !T3) return;
   if (k === 'e' || k === ' ' || k === 'f') { if (T3.nearRelic || T3.nearPoi || T3.nearCit) t3Interact(); }
   if (k === 'r' && T3.canRide) { T3.mounted = !T3.mounted; S.player.mounted = T3.mounted; toast(T3.mounted ? '🐴 말에 올랐습니다' : '🚶 말에서 내렸습니다', 1.4); }
-  if (k === 'escape') exitTown(false);
+  if (k === 'escape') exitTown(false, true);
 });
 
 // ---------- 렌더링 ----------
 const t3SunDir = new THREE.Vector3(), t3C1 = new THREE.Color(), t3CarHead = new THREE.Color('#fff0c0'), t3CarTail = new THREE.Color('#ff3020');
 function drawTown3D() {
-  const S3 = T3; if (!S3 || !S3.active) return;
+  let S3 = T3; if (!S3 || !S3.active) return;
+  // 비동기 3D 모델(.glb)이 뒤늦게 로딩 완료되었거나 시대·마을 레벨이 올랐을 때 즉시 실사 씬으로 교체
+  const AV = (typeof A3D !== 'undefined' ? A3D.ver : 0) * 100 + (typeof RA !== 'undefined' ? RA.ver : 0);
+  if (!paused && (S3.aver !== AV || S3.era !== clamp(S.era | 0, 0, ERAS.length - 1) || S3.lv !== townLevel(S3.town))) {
+    enterTown(S3.town, { px: S3.px, pz: S3.pz, py: S3.py, pYaw: S3.pYaw, camYaw: S3.camYaw, camPitch: S3.camPitch, camBack: S3.camBack, mounted: S3.mounted, sprint: S3.sprint, greeted: S3.greeted, returnPos: S3.returnPos });
+    S3 = T3; if (!S3 || !S3.active) return;
+  }
   const now = performance.now(), dt = Math.min(0.1, (now - S3.lastT) / 1000); S3.lastT = now;
   R3D.tick(dt);
   const tm = S.time;
@@ -1468,6 +1578,8 @@ function drawTown3D() {
   S3.scene.fog.near = lerp(44, 24, on); S3.scene.fog.far = lerp(142, 88, on);
   S3.sun.color.copy(K.sun); S3.sun.intensity = K.sI * 1.18;
   S3.hemi.color.copy(K.sky); S3.hemi.groundColor.copy(K.gnd); S3.hemi.intensity = K.hI * 1.08;
+  if (R3D.uSunDir) R3D.uSunDir.value.copy(t3SunDir);
+  if (R3D.uSunCol) R3D.uSunCol.value.copy(K.sun).multiplyScalar(K.sI * (1 - night * 0.6));
   if (S3.sky) S3.sky.update(K, t3SunDir, night, tm, 1.0);
 
   // 텍셀 스냅 그림자
@@ -1538,6 +1650,7 @@ function drawTown3D() {
   BL.add(S3.px, S3.pz, S3.mounted ? 0.95 : 0.58, S3.py);
   for (const c of S3.citizens) BL.add(c.x, c.z, 0.5, c.y);
   for (const g of S3.guards) BL.add(g.x, g.z, 0.54, g.y);
+  for (const v of S3.vehicles) BL.add(v.x, v.z, S3.era === 4 ? 1.55 : 1.35, 0);
   BL.end();
 
   {
@@ -1697,7 +1810,7 @@ function hudTown() {
 }
 
 // ---------- UI 버튼 연결 ----------
-if ($('townExitBtn')) $('townExitBtn').addEventListener('click', () => exitTown(false));
+if ($('townExitBtn')) $('townExitBtn').addEventListener('click', () => exitTown(false, true));
 if ($('townPrompt')) $('townPrompt').addEventListener('click', () => t3Interact());
 if ($('townActBtn')) holdBtn($('townActBtn'), () => t3Interact());
 if ($('townRunBtn')) $('townRunBtn').addEventListener('click', () => {

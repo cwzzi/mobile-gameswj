@@ -66,9 +66,12 @@ const R3D = (() => {
       renderer.setPixelRatio(R.pr);
       renderer.setSize(VW, VH, false);
       canvas.addEventListener('webglcontextlost', e => e.preventDefault());
+      canvas.addEventListener('webglcontextrestored', () => { if (R.fx && R.fx.onRestore) R.fx.onRestore(); });
       resizeHooks.push(() => { renderer.setSize(VW, VH, false); for (const f of R.onResize) f(); });
       R.renderer = renderer; R.canvas = canvas; R.ok = true;
       R.maxAniso = renderer.capabilities.getMaxAnisotropy();
+      R.uSunDir = R.uSunDir || { value: new THREE.Vector3(0.4, 0.7, 0.5).normalize() };
+      R.uSunCol = R.uSunCol || { value: new THREE.Color(1, 0.95, 0.88) };
       initMats();
       if (R.fx) { try { R.fx.init(); } catch (e) { console.warn('post fx init failed', e); R.fx.on = false; } }
       return true;
@@ -464,22 +467,27 @@ void main() {
   // 지평선 → 천정 그라데이션 + 안개색과 매끄럽게 이음
   vec3 col = mix(uSkyH, uSkyZ, pow(h, 0.58));
   col = mix(uFog, col, smoothstep(-0.02, 0.14, y));
-  // 해/달 방향 대기 산란 + 원반
-  float sd = max(dot(d, normalize(uSunDir)), 0.0);
+  // 해/달 방향 대기 산란 + 지평선 노을띠 + 원반
+  vec3 sDir = normalize(uSunDir);
+  float sd = max(dot(d, sDir), 0.0);
   float day = 1.0 - uNight;
-  float sunHalo = pow(sd, 7.0) * 0.34 + pow(sd, 64.0) * 0.55;
+  float hzGlow = pow(1.0 - clamp(abs(y), 0.0, 1.0), 4.5) * pow(max(dot(normalize(vec3(d.x, 0.0, d.z)), normalize(vec3(sDir.x, 0.0, sDir.z))), 0.0), 2.2);
+  float sunHalo = pow(sd, 6.0) * 0.34 + pow(sd, 48.0) * 0.58 + hzGlow * 0.24 * day;
   float sunDisc = smoothstep(0.9982, 0.9994, sd);
-  col += uSunCol * (sunHalo * (0.45 + 0.55 * day) + sunDisc * mix(3.2, 1.5, uNight)) * max(uSunI, 0.25);
-  // 구름 (위쪽 반구)
+  col += uSunCol * (sunHalo * (0.45 + 0.55 * day) + sunDisc * mix(3.4, 1.55, uNight)) * max(uSunI, 0.25);
+  // 구름 (위쪽 반구: 적운 + 얇은 상층 권운)
   if (y > 0.01 && uCloud > 0.01) {
     vec2 cp = d.xz / (y + 0.24) * 1.45 + vec2(uTime * 0.0085, uTime * 0.0032);
     float c1 = fbm(cp);
-    float c2 = fbm(cp * 2.1 - vec2(uTime * 0.004, 0.0));
-    float cl = smoothstep(0.47, 0.78, c1 * 0.72 + c2 * 0.28) * smoothstep(0.01, 0.22, y) * uCloud;
-    vec3 cLit = mix(uSkyH * 1.06 + uSunCol * (0.35 * pow(sd, 3.0) + 0.12), uSkyH * 0.48 + vec3(0.05, 0.07, 0.14), uNight);
-    vec3 cShd = mix(mix(uSkyZ, uFog, 0.55) * 0.85, uSkyZ * 0.55, uNight);
-    vec3 cCol = mix(cShd, cLit, smoothstep(0.35, 0.85, c2 + pow(sd, 4.0) * 0.4));
-    col = mix(col, cCol, cl * mix(0.62, 0.28, uNight));
+    float c2 = fbm(cp * 2.15 - vec2(uTime * 0.004, 0.0));
+    float cl = smoothstep(0.46, 0.77, c1 * 0.72 + c2 * 0.28) * smoothstep(0.01, 0.22, y) * uCloud;
+    float silver = pow(sd, 5.0) * (1.0 - cl * 0.55) * 0.55;
+    vec3 cLit = mix(uSkyH * 1.07 + uSunCol * (0.38 * pow(sd, 3.0) + 0.14 + silver), uSkyH * 0.5 + vec3(0.05, 0.07, 0.15), uNight);
+    vec3 cShd = mix(mix(uSkyZ, uFog, 0.52) * 0.84, uSkyZ * 0.55, uNight);
+    vec3 cCol = mix(cShd, cLit, smoothstep(0.32, 0.84, c2 + pow(sd, 4.0) * 0.42));
+    float cir = smoothstep(0.62, 0.88, sn2(d.xz / (y + 0.35) * vec2(3.6, 1.1) + vec2(uTime * 0.003, 0.0))) * smoothstep(0.08, 0.45, y) * 0.22 * uCloud * day;
+    col = mix(col, uSkyH * 1.08 + uSunCol * 0.12, cir);
+    col = mix(col, cCol, cl * mix(0.66, 0.3, uNight));
   }
   // 밤 별빛
   if (uNight > 0.05 && y > 0.04) {

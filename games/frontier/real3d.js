@@ -59,12 +59,15 @@ const RA = (() => {
     m.customProgramCacheKey = () => 'rawin2';
     return (winMat = m);
   }
-  // 나무·덤불·풀: 바람에 흔들림 + 벌목 중인 칸 크게 흔들림 + 수관 하단 그늘/역광 투과
+  // 나무·덤불·풀: 바람에 흔들림 + 벌목 중인 칸 크게 흔들림 + 수관 하단 그늘/태양 역광 투과(Subsurface)
+  if (!R3D.uSunDir) R3D.uSunDir = { value: new THREE.Vector3(0.4, 0.7, 0.5).normalize() };
+  if (!R3D.uSunCol) R3D.uSunCol = { value: new THREE.Color(1, 0.95, 0.88) };
   function swayHook(m, key, isScatter) {
     m.onBeforeCompile = sh => {
       sh.uniforms.uTime = A.U.time; sh.uniforms.uChop = A.U.chop;
+      sh.uniforms.uSunDir = R3D.uSunDir; sh.uniforms.uSunCol = R3D.uSunCol;
       const baseH = isScatter ? '0.02' : '1.2', amp = isScatter ? '0.24' : '0.32', hScale = isScatter ? '0.55' : '0.1';
-      sh.vertexShader = 'uniform float uTime;\nuniform vec3 uChop;\nvarying float vLeafH;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      sh.vertexShader = 'uniform float uTime;\nuniform vec3 uChop;\nvarying float vLeafH;\nvarying vec3 vSMV;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
   vLeafH = position.y;
 #ifdef USE_INSTANCING
   {
@@ -81,26 +84,43 @@ const RA = (() => {
     float sw = sin(uTime * 1.6 + position.x * 0.5 + position.z * 0.5) * ${amp} * 0.65 * hgt;
     transformed.x += sw; transformed.z += sw * 0.45;
   }
-#endif`);
+#endif`).replace('#include <project_vertex>', '#include <project_vertex>\n  vSMV = -mvPosition.xyz;');
       if (!isScatter) {
-        sh.fragmentShader = 'varying float vLeafH;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
-  diffuseColor.rgb *= (0.82 + 0.24 * smoothstep(1.2, 6.5, vLeafH));`);
+        sh.fragmentShader = 'uniform vec3 uSunDir, uSunCol;\nvarying float vLeafH;\nvarying vec3 vSMV;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+  diffuseColor.rgb *= (0.80 + 0.28 * smoothstep(1.1, 6.8, vLeafH));`).replace('#include <output_fragment>', `{
+  vec3 wV = normalize((vec4(normalize(vSMV), 0.0) * viewMatrix).xyz);
+  vec3 sD = normalize(uSunDir);
+  float sss = pow(clamp(dot(-wV, sD), 0.0, 1.0), 3.0) * smoothstep(1.4, 5.8, vLeafH) * clamp(sD.y + 0.15, 0.0, 1.0);
+  outgoingLight += diffuseColor.rgb * uSunCol * sss * 0.42;
+}
+#include <output_fragment>`);
       }
     };
     const ob = m.onBeforeCompile; m.onBeforeCompile = sh => { ob(sh); if (!isScatter) fadeHook(sh); };
-    m.customProgramCacheKey = () => (isScatter ? 'rascat1' : 'rasway4') + key;
+    m.customProgramCacheKey = () => (isScatter ? 'rascat2' : 'rasway5') + key;
   }
-  // 밤 건물 조명 + 낮/밤 공용 접지 AO(바닥 접촉부 0~1.1m 은은한 그늘 → 땅/보도에 묵직하게 붙어 보임)
+  // 밤 건물 조명 + 낮/밤 공용 접지 AO + 석재·지붕 미세 태양 반사광(Specular)
   if (!R3D.uUp) R3D.uUp = { value: new THREE.Color(0, 0, 0) };
   function upHook(m, key) {
     m.onBeforeCompile = sh => {
-      sh.uniforms.uUp = R3D.uUp;
-      sh.vertexShader = 'varying float vUpY;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vUpY = position.y;');
-      sh.fragmentShader = 'uniform vec3 uUp;\nvarying float vUpY;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
-  diffuseColor.rgb *= (0.78 + 0.22 * smoothstep(0.0, 1.15, max(vUpY, 0.0)));`).replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-  totalEmissiveRadiance += uUp * diffuseColor.rgb * (exp(-max(vUpY, 0.0) * 0.55) * 0.9 + 0.12);`);
+      sh.uniforms.uUp = R3D.uUp; sh.uniforms.uSunDir = R3D.uSunDir; sh.uniforms.uSunCol = R3D.uSunCol;
+      sh.vertexShader = 'varying float vUpY;\nvarying vec3 vUMV;\n' + sh.vertexShader
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vUpY = position.y;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\n  vUMV = -mvPosition.xyz;');
+      sh.fragmentShader = 'uniform vec3 uUp, uSunDir, uSunCol;\nvarying float vUpY;\nvarying vec3 vUMV;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+  diffuseColor.rgb *= (0.76 + 0.24 * smoothstep(0.0, 1.25, max(vUpY, 0.0)));`).replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+  totalEmissiveRadiance += uUp * diffuseColor.rgb * (exp(-max(vUpY, 0.0) * 0.55) * 0.9 + 0.12);`).replace('#include <output_fragment>', `{
+  vec3 wN = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+  vec3 wV = normalize((vec4(normalize(vUMV), 0.0) * viewMatrix).xyz);
+  vec3 sD = normalize(uSunDir);
+  vec3 wH = normalize(wV + sD);
+  float ndl = max(dot(wN, sD), 0.0);
+  float spec = pow(max(dot(wN, wH), 0.0), 22.0) * ndl;
+  outgoingLight += uSunCol * spec * 0.22 + vec3(0.14, 0.20, 0.30) * max(wN.y, 0.0) * 0.08;
+}
+#include <output_fragment>`);
     };
-    m.customProgramCacheKey = () => 'raup2' + key;
+    m.customProgramCacheKey = () => 'raup3' + key;
   }
   // 바위: rock_a 의 붉은 기를 빼고 회색 쪽으로 (채도↓)
   function desatHook(m, k) {

@@ -203,6 +203,10 @@ void main() {
     col += uLC[i] * uLP[i].w * (pow(s, 50.0) * 3.0 + pow(s, 6.0) * 0.08) / (1.0 + dl * dl * 0.3);
   }
   float band = smoothstep(0.2, 0.04, d);
+  // 얕은 물 바닥 햇빛 물결무늬(Caustics)
+  float cw = sin(p.x * 3.8 + uTime * 1.9 + sin(p.y * 2.9 - uTime * 1.3)) * cos(p.y * 3.5 - uTime * 1.6 + cos(p.x * 2.6 + uTime * 1.1));
+  float caust = smoothstep(0.38, 0.95, cw * 0.5 + 0.5) * smoothstep(0.42, 0.03, d) * clamp(uSunDir.y, 0.0, 1.0);
+  col += uSunCol * caust * 0.26;
   float foam = band * smoothstep(0.35, 0.9, 0.5 + 0.5 * sin(d * 70.0 - uTime * 2.2 + w1 * 1.2 + w2)) + smoothstep(0.075, 0.03, d) * 0.8;
   col = mix(col, uFoam, clamp(foam, 0.0, 1.0) * 0.7);
   float a = mix(0.55, 0.9, smoothstep(0.0, 0.6, d)) + foam * 0.25 + fres * 0.25;
@@ -458,10 +462,28 @@ function w3dPaint(c) {
       g.globalAlpha = 1;
     }
   }
-  // 오버월드 마을 중심 광장 포장 바닥 (위 시점에서도 건물이 잔디밭에 떠 보이지 않게)
-  const plazaCol = S.era === 0 ? 'rgba(138,112,76,.62)' : S.era === 1 ? 'rgba(202,180,136,.62)' : S.era >= 4 ? 'rgba(154,158,166,.65)' : 'rgba(162,154,140,.62)';
+  // 오버월드 마을 중심 광장 포장 바닥 & 주변 건물로 이어지는 시대별 오솔길/도로망
+  const plazaCol = S.era === 0 ? 'rgba(138,112,76,.64)' : S.era === 1 ? 'rgba(202,180,136,.64)' : S.era >= 4 ? 'rgba(148,152,162,.68)' : 'rgba(162,154,140,.64)';
+  const roadCol = S.era === 0 ? 'rgba(132,104,68,.46)' : S.era === 1 ? 'rgba(194,172,128,.50)' : S.era >= 4 ? 'rgba(116,120,130,.58)' : 'rgba(150,142,128,.52)';
   for (const t of S.towns) {
     const cx = (t.x + 0.5 - x0) * P, cy = (t.y + 0.5 - y0) * P, rad = (2.1 + townLevel(t) * 0.18) * P;
+    const reach = (townRadius(t) + 2) * P;
+    if (cx + reach >= 0 && cy + reach >= 0 && cx - reach <= CK * P && cy - reach <= CK * P) {
+      g.save(); g.lineCap = 'round'; g.lineJoin = 'round';
+      for (const b of S.buildings) {
+        if (b.town !== t.id || Math.hypot(b.x - t.x, b.y - t.y) > townRadius(t) + 0.5) continue;
+        const bx = (b.x + 0.5 - x0) * P, by = (b.y + 0.5 - y0) * P;
+        const mx = (cx + bx) * 0.5 + ((b.y - t.y) * 0.12) * P, my = (cy + by) * 0.5 - ((b.x - t.x) * 0.12) * P;
+        if (S.era >= 2) {
+          g.strokeStyle = 'rgba(65,60,52,.26)'; g.lineWidth = S.era >= 4 ? 7.5 : 6.2;
+          g.beginPath(); g.moveTo(cx, cy); g.quadraticCurveTo(mx, my, bx, by); g.stroke();
+        }
+        g.strokeStyle = roadCol; g.lineWidth = S.era >= 4 ? 5.6 : 4.6;
+        g.beginPath(); g.moveTo(cx, cy); g.quadraticCurveTo(mx, my, bx, by); g.stroke();
+        g.fillStyle = roadCol; g.beginPath(); g.arc(bx, by, S.era >= 4 ? 5.8 : 4.8, 0, Math.PI * 2); g.fill();
+      }
+      g.restore();
+    }
     if (cx + rad < 0 || cy + rad < 0 || cx - rad > CK * P || cy - rad > CK * P) continue;
     const gr = g.createRadialGradient(cx, cy, rad * 0.55, cx, cy, rad);
     gr.addColorStop(0, plazaCol); gr.addColorStop(1, 'rgba(140,130,110,0)');
@@ -657,7 +679,7 @@ function w3dRealProps(RL, t, x, y, i, h, low, L) {
     if (!low && hp === 3) RL.bush.push({ x: x + 0.5 + (h - 0.5) * 0.3, z: y + 0.55, ry: h * 6.28, s: 0.16, sy: 1.1, c: col('bush', h) });
     return true;
   }
-  if ((t === MOUNTAIN || t === GOLD) && !low && RA.has('mountain_a')) { // 2x2 칸마다 산 하나 (실제 절벽 스캔), 그 칸들의 가운데에
+  if ((t === MOUNTAIN || t === GOLD) && RA.has('mountain_a')) { // 2x2 칸마다 산 하나 (실제 절벽 스캔 — 낮음 품질에서도 예전 뿔산으로 돌아가지 않음)
     const bx = x & ~1, by = y & ~1; let sx = 0, sz = 0, n = 0, gold = 0, first = -1;
     for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
       const xx = bx + dx, yy = by + dy; if (xx >= W || yy >= H) continue;
@@ -684,11 +706,12 @@ function w3dRealProps(RL, t, x, y, i, h, low, L) {
       RL[k].push({ x: x + 0.3 + h3 * 0.4, z: y + 0.3 + hash2(x + 9, y) * 0.4, ry: h3 * 6, s: (k === 'rock_a' ? 0.22 : 0.34) * (0.8 + h2 * 0.6), sy: 1, c: col(null, h3) });
       return true;
     }
-    if (t === GRASS && h2 < 0.3 && !low && RA.has('scatter_grass')) { // 바닥 풀 · 꽃 카드 (낮음 품질은 예전 풀 포기)
-      const fl = h2 > 0.255 && RA.has('scatter_flowers'), k = fl ? 'scatter_flowers' : 'scatter_grass';
+    if (t === GRASS && h2 < (low ? 0.16 : 0.3) && RA.has('scatter_grass')) { // 바닥 풀 · 꽃 카드 (낮음 품질은 밀도만 낮추고 실사 유지)
+      const fl = h2 > (low ? 0.13 : 0.255) && RA.has('scatter_flowers'), k = fl ? 'scatter_flowers' : 'scatter_grass';
       RL[k].push({ x: x + 0.15 + h3 * 0.7, z: y + 0.15 + hash2(x, y + 9) * 0.7, ry: h2 * 80, s: (fl ? 0.4 : 0.5) + h3 * 0.25, sy: 0.85 + h2, c: col(k, h3) });
       return true;
     }
+    if (t === GRASS && low && h2 < 0.3 && RA.has('scatter_grass')) return true; // 낮음 품질에서 예전 원뿔 풀(L.tuft)이 섞여 나오지 않게
     if (t === GRASS && h2 > 0.3 && h2 < (low ? 0.32 : 0.345)) { // 덤불
       RL.bush.push({ x: x + 0.25 + h3 * 0.5, z: y + 0.25 + hash2(x, y + 9) * 0.5, ry: h2 * 60, s: 0.12 + h3 * 0.08, sy: 0.9 + h2, c: col('bush', h3) });
       return false; // 풀 포기도 같이
@@ -1081,6 +1104,8 @@ function w3dLighting(src) {
   w3dSunDir.set(Math.cos(a) * 0.8, 0.24 + Math.max(0, Math.sin(a)) * 1.0, 0.55).normalize();
   W3.sun.color.copy(K.sun); W3.sun.intensity = K.sI;
   W3.hemi.color.copy(K.sky); W3.hemi.groundColor.copy(K.gnd); W3.hemi.intensity = K.hI;
+  if (R3D.uSunDir) R3D.uSunDir.value.copy(w3dSunDir);
+  if (R3D.uSunCol) R3D.uSunCol.value.copy(K.sun).multiplyScalar(K.sI * (1 - night * 0.65));
   if (W3.sky) W3.sky.update(K, w3dSunDir, night, S.time, 1.0);
   W3_RGU.cTime.value = S.time; W3_RGU.cDay.value = 1 - night;
   // 색보정·노출 (후처리가 꺼진 낮음 품질에선 렌더러 노출만)
