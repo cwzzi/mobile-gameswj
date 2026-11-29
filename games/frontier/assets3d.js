@@ -477,8 +477,9 @@ const A3D = (() => {
       else if (o.weapon === 'axe') w = ['1H_Axe', 'Barbarian_Round_Shield'];
       else w = ['1H_Sword', 'Badge_Shield'];
       k = 1.08;
-    } else if (ut) {
-      switch (ut) {
+    } else if (ut || role === 'ally' || role === 'grunt') {
+      const eut = ut || ['club', 'spear', 'sword', 'pike', 'rifle'][Math.max(0, Math.min(4, era))];
+      switch (eut) {
         case 'sling': rc = 'soldier_archer'; prop = 'sling'; rng = 't'; break;
         case 'archer': rc = 'soldier_archer'; prop = 'bow'; rng = '1'; break;
         case 'xbow': rc = 'soldier_archer'; prop = 'xbow'; rng = '2'; break;
@@ -486,16 +487,15 @@ const A3D = (() => {
         case 'rifle': rc = 'soldier_archer'; prop = 'rifle'; rng = '2'; break;
         case 'gun': rc = 'soldier_archer'; prop = 'rammer'; rng = '2'; break;
         case 'hussar': rc = 'soldier_sword'; w = ['1H_Sword']; break;
-        case 'spear': case 'pike': case 'rider': rc = 'soldier_spear'; prop = ut === 'pike' ? 'pike' : 'spear'; break;
+        case 'spear': case 'pike': case 'rider': rc = 'soldier_spear'; prop = eut === 'pike' ? 'pike' : 'spear'; break;
         case 'knight': rc = 'soldier_sword'; prop = 'spear'; break;
         case 'club': if (o.side === 'bandit') { rc = 'soldier_archer'; w = ['1H_Axe']; } else melee('club'); break;
         default: melee(o.weapon);
       }
       // 시대 차림: 같은 병종이라도 시대마다 몸·머리 장비·방패를 바꾼다 (산적은 그대로)
-      const ek = o.side !== 'bandit' && ERA_KIT[era] && ERA_KIT[era][ut];
+      const ek = o.side !== 'bandit' && ERA_KIT[era] && ERA_KIT[era][eut];
       if (ek) { if (ek.rc) rc = ek.rc; if (ek.w) w = ek.w.slice(); if (ek.prop !== undefined) prop = ek.prop; gear = ek.gear; }
-    } else if (role === 'ally' || role === 'grunt') melee(o.weapon);
-    else if (role === 'bandit') { rc = 'soldier_archer'; w = o.weapon === 'sword' ? ['1H_Sword'] : ['1H_Axe']; }
+    } else if (role === 'bandit') { rc = 'soldier_archer'; w = o.weapon === 'sword' ? ['1H_Sword'] : ['1H_Axe']; }
     else return null;
     if (!rc || !hasReal(rc)) return null;
     if (role !== 'player' && role !== 'villager' && role !== 'officer' && role !== 'boss') {

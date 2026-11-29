@@ -31,24 +31,32 @@ function freeSet(on, town) {
   document.body.classList.toggle('free', FREE);
 }
 let FREE_ARMY = null;
-// 마을에 들어가면 자동으로 자유 탐험(등 뒤 시점), 마을을 벗어나면 다시 내려다보는 시점 (WJ: "평소에는 지금 모드, 마을에 들어가면 그 게임 모드")
-// 직접 걸어서(자동 이동 아님) 마을 경계를 넘을 때만 바뀐다. 🚶 버튼으로 직접 켠 탐험은 마을을 나가도 그대로
+// 마을 시점 변환은 플레이어가 직접 버튼(🏘️)이나 단축키(T)로 요청했을 때만 진입한다 (걸어서 지나갈 때 자동 전환 없음)
 let freeAuto = false, freeInTown = null;
 function freeTownAt(px, py, extra) {
-  for (const t of S.towns) { const r = 2.5 + townLevel(t) * 0.6 + extra; if ((px / T - t.x - 0.5) ** 2 + (py / T - t.y - 0.5) ** 2 < r * r) return t; }
+  for (const t of S.towns) { const r = 2.5 + townLevel(t) * 0.6 + (extra || 0); if ((px / T - t.x - 0.5) ** 2 + (py / T - t.y - 0.5) ** 2 < r * r) return t; }
   return null;
+}
+function pickTownForEntry() {
+  if (!S || !S.towns || !S.towns.length) return { town: null, near: false };
+  const p = S.player;
+  const nearT = freeTownAt(p.x, p.y, 1.5);
+  if (nearT) return { town: nearT, near: true };
+  const pt = playerTile(), tid = owner[pt.y * W + pt.x];
+  if (tid >= 0) { const ot = townById(tid); if (ot) return { town: ot, near: true }; }
+  return { town: evNearestTown(), near: false };
+}
+function requestEnterTown() {
+  if (!USE3D || MODE !== 'world' || paused || !S || (EV && EV.phase === 'search')) return false;
+  if (!S.towns.length) { toast('먼저 <b>건설(B)</b>로 첫 마을을 세우세요!', 2); return false; }
+  const { town } = pickTownForEntry();
+  if (town && typeof enterTown === 'function') { enterTown(town); return true; }
+  return false;
 }
 function freeTick(dt) {
   if (typeof t3ExitGrace !== 'undefined' && t3ExitGrace > 0) t3ExitGrace = Math.max(0, t3ExitGrace - (dt || 0.016));
   if (!USE3D || MODE !== 'world' || paused || (EV && EV.tp)) return;
-  const p = S.player, inT = freeTownAt(p.x, p.y, FREE && freeAuto ? 2 : 0);
-  if (freeInTown === null) { freeInTown = !!inT; return; } // 시작·불러오기 직후엔 바꾸지 않는다
-  const fightingHere = S.war && S.war.field && inT && S.war.town === inT.id;
-  if (inT && !freeInTown && !FREE && !auto && !fightingHere && !(typeof t3ExitGrace !== 'undefined' && t3ExitGrace > 0)) {
-    if (typeof enterTown === 'function') { freeInTown = true; enterTown(inT); return; }
-    freeSet(true, inT); freeAuto = true;
-  } else if (!inT && freeInTown && FREE && freeAuto) freeSet(false);
-  freeInTown = !!inT;
+  freeInTown = !!freeTownAt(S.player.x, S.player.y, 0);
 }
 function evTPSpeed() { return EV && EV.kind === 'thief' && EV.phase === 'search' ? 124 : 85; } // 도둑 추격은 뛰어서
 function evEra() { return clamp(S.era | 0, 0, ERAS.length - 1); }
@@ -666,6 +674,22 @@ function evHud(dt) {
   const dig = srch && !paused && !EV.dig && evNearMark(1.4);
   $('digBtn').style.display = dig ? 'flex' : 'none';
   { const fb = $('freeBtn'), fv = USE3D && MODE === 'world' && S && !(EV && EV.tp) ? '' : 'none'; if (fb.style.display !== fv) fb.style.display = fv; }
+  {
+    const teb = $('townEnterBtn');
+    if (teb) {
+      const canT = USE3D && MODE === 'world' && S && S.towns.length > 0 && !(EV && EV.phase === 'search');
+      if (!canT) { if (teb.style.display !== 'none') teb.style.display = 'none'; }
+      else {
+        if (teb.style.display !== 'flex') teb.style.display = 'flex';
+        const { town, near } = pickTownForEntry();
+        teb.classList.toggle('near', near);
+        const lbl = near ? '🏘️<br>입장' : '🏘️<br>마을';
+        if (teb.dataset.s !== lbl) { teb.dataset.s = lbl; teb.innerHTML = lbl; }
+        const ttl = town ? `${town.name} 거리로 들어가기 (단축키 T)` : '마을 거리로 들어가기 (단축키 T)';
+        if (teb.title !== ttl) teb.title = ttl;
+      }
+    }
+  }
   const bb = $('evBoardBtn'), bv = MODE === 'world' && S && S.towns.length ? '' : 'none'; if (bb.style.display !== bv) bb.style.display = bv;
   // 말풍선: 말하는 사람 머리 위 (안 보이면 화면 아래쪽)
   const tb = $('talkBox');

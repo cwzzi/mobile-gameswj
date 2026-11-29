@@ -256,6 +256,7 @@ function build(type) {
   const { x, y } = playerTile();
   S.buildings.push({ type, x, y, town: owner[y * W + x], t: 0, pt: 0, cnt: 0 });
   pay(BUILD[type].cost);
+  if (typeof w3dNotify === 'function') w3dNotify('tile', y * W + x);
   emit((x + .5) * T, (y + .8) * T, 18, { color: ['#d8c8a0', '#b8a880'], smin: 20, smax: 70, lmin: .4, lmax: .8, zmin: 3, zmax: 6, kind: 'smoke', grow: 6 });
   toast(`${BUILD[type].icon} ${BUILD[type].name} 완성`, 2);
   save();
@@ -573,7 +574,13 @@ bp.addEventListener('click', e => {
   if (a === 'army') { bp.classList.remove('show'); openArmyPanel(); return; }
   if (a === 'enterTown') { const tt = townById(+btn.dataset.tid); closePanels(); if (tt && typeof enterTown === 'function') enterTown(tt); return; }
   if (a === 'town') { pay(newTownCost()); foundTown(); }
-  else if (BUILD[a] && buildUnlocked(a)) { build(a); if (MODE === 'town' && typeof T3 !== 'undefined' && T3 && T3.town) { const ct = T3.town; closePanels(); enterTown(ct); return; } }
+  else if (BUILD[a] && buildUnlocked(a)) {
+    build(a);
+    if (MODE === 'town' && typeof T3 !== 'undefined' && T3 && T3.town) {
+      const ct = T3.town, st = { px: T3.px, pz: T3.pz, py: T3.py, pYaw: T3.pYaw, camYaw: T3.camYaw, camPitch: T3.camPitch, camBack: T3.camBack, mounted: T3.mounted, sprint: T3.sprint, greeted: T3.greeted, returnPos: T3.returnPos };
+      closePanels(); enterTown(ct, st); return;
+    }
+  }
   closePanels();
 });
 $('menuBtn').addEventListener('click', () => { paused = true; auto = null; $('goalHelp').innerHTML = `<b>목표</b> 영토 ${GOAL_TILES}칸 차지하기 (지금 ${ownedCount}칸) · 전쟁 승리 ${S.warsWon}회`; $('menuPanel').classList.add('show'); });
@@ -582,6 +589,7 @@ $('newGameBtn').addEventListener('click', () => { $('menuPanel').classList.remov
 $('minimap').addEventListener('click', () => $('minimap').classList.toggle('big'));
 holdBtn($('actBtn'), () => { actHeld = true; if (!paused && actCd <= 0) { doAction(); actCd = 0.32; } }, () => { actHeld = false; });
 holdBtn($('buildBtn'), () => openBuild());
+if ($('townEnterBtn')) holdBtn($('townEnterBtn'), () => { if (typeof requestEnterTown === 'function') requestEnterTown(); });
 holdBtn($('rideBtn'), () => dismount());
 keyHooks.push((k, down) => {
   if (MODE !== 'world') return;

@@ -134,7 +134,8 @@ function b3Init() {
   // 블룸용 HDR: 베기 궤적·돌진·필살 오라/고리를 1보다 밝게
   for (const k of ['trail', 'dash', 'aura', 'mring', 'full', 'glowGold', 'glowRed']) M[k].color.multiplyScalar(k === 'trail' ? 2.6 : 2.0);
   const glows = R3D.glows(scene, 60), pools = R3D.pools(scene, 40);
-  B3 = { scene, cam, hemi, sun, pts, fxGlow: glows, fxPool: pools, ground, skirt, M, G, root, fx, hero, blobs, B: null, own: [], pool: new Map(), act: new Map(), frame: 0, lastT: performance.now(),
+  const sky = R3D.sky ? R3D.sky(scene) : null;
+  B3 = { scene, cam, hemi, sun, pts, sky, fxGlow: glows, fxPool: pools, ground, skirt, M, G, root, fx, hero, blobs, B: null, own: [], pool: new Map(), act: new Map(), frame: 0, lastT: performance.now(),
     tx: 0, tz: 0, dist: 30, frustum: new THREE.Frustum(), pm: new THREE.Matrix4(), sph: new THREE.Sphere(new THREE.Vector3(), 1), bases: [], stakes: null, glows: [], tele: { officer: [], boss: [], charge: [] },
     dummy: new THREE.Object3D(), heroRec: null, pr: {}, pa: {}, tex: null };
   // 공용 텔레그래프 풀
@@ -357,6 +358,17 @@ function drawBattle3D() {
   S3.pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse); S3.frustum.setFromProjectionMatrix(S3.pm);
   const scx = Math.round(ctx_), scz = Math.round(ctz - 2);
   S3.sun.target.position.set(scx, 0, scz); S3.sun.position.set(scx - 30, 15, scz + 20); S3.sun.target.updateMatrixWorld(); // 서쪽 낮은 해 → 긴 그림자
+  {
+    const bSunDir = B3._sdir || (B3._sdir = new THREE.Vector3(-30, 15, 20).normalize());
+    if (R3D.uSunDir) R3D.uSunDir.value.copy(bSunDir);
+    if (R3D.uSunCol) R3D.uSunCol.value.copy(S3.sun.color).multiplyScalar(S3.sun.intensity * 0.85);
+    if (S3.sky) {
+      const bk = B3._skyK || (B3._skyK = { zen: new THREE.Color(), hor: new THREE.Color(), fog: new THREE.Color(), sun: new THREE.Color(), sI: 1 });
+      bk.fog.copy(S3.scene.fog.color); bk.hor.copy(S3.hemi.color).lerp(S3.scene.fog.color, 0.45);
+      bk.zen.copy(S3.scene.background).multiplyScalar(0.78); bk.sun.copy(S3.sun.color); bk.sI = S3.sun.intensity;
+      S3.sky.update(bk, bSunDir, 0, tm, S.era >= 3 ? 1.15 : 0.85);
+    }
+  }
 
   // 사실적 모델이 전투 도중 준비되면 지형지물만 다시
   if (typeof RA !== 'undefined' && S3.rver !== RA.ver) b3Scenery();
@@ -397,9 +409,8 @@ function drawBattle3D() {
   let gi = 0, ti = { officer: 0, boss: 0, charge: 0 };
   const pose = { walk: 0, moving: false, swing: 0, yaw: 0 };
   const AV = typeof A3D !== 'undefined' ? A3D.ver : 0, BL = S3.blobs; BL.begin();
-  // 낮음 품질 + 사실적 인물: 영웅에게 가까운 B3_NEAR 명만 사실적 몸, 나머지 졸병은 KayKit 저해상도 (삼각형·그리기 호출↓)
-  // 순위 경계에서 깜빡이지 않게 조금 여유(+6)를 둔다
-  const lodOn = !!(typeof A3D !== 'undefined' && A3D.realChars && R3D.quality && R3D.quality() === 'low');
+  // 실사 모델(A3D.realChars)이 활성화된 동안에는 낮음 품질에서도 귀여운(KayKit) 병사로 바뀌지 않게 일관성 유지 (lod:1 로 그림자·무거운 장식만 생략)
+  const lodOn = false;
   let cut = Infinity, cutHi = Infinity;
   if (lodOn) {
     const ds = S3.lodD || (S3.lodD = []); ds.length = 0;

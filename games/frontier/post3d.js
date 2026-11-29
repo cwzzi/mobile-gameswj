@@ -84,7 +84,9 @@ vec3 sceneColor() {
   vec3 a = 0.5 * (texture2D(tScene, vUv + dir * (1.0 / 3.0 - 0.5)).rgb + texture2D(tScene, vUv + dir * (2.0 / 3.0 - 0.5)).rgb);
   vec3 b = a * 0.5 + 0.25 * (texture2D(tScene, vUv - dir * 0.5).rgb + texture2D(tScene, vUv + dir * 0.5).rgb);
   float lB = lum(b);
-  return (lB < lMin || lB > lMax) ? a : b;
+  vec3 aa = (lB < lMin || lB > lMax) ? a : b;
+  // FXAA 미세 선명도 복원 (벽돌·나뭇잎 질감이 흐려지지 않게)
+  return max(aa + (m - 0.25 * (nw + ne + sw + se)) * 0.16, vec3(0.0));
 #else
   return texture2D(tScene, vUv).rgb;
 #endif
@@ -244,27 +246,43 @@ void main() {
   }
 
   // ---------- 자동 품질 ----------
-  let fAcc = 0, fN = 0, warm = 2, fastT = 0, downFromHigh = false, slowLow = 0;
+  // 에셋 로딩·셰이더 컴파일·탭 전환 직후 일시적 프레임 저하나 모바일 30fps 절전 모드 때문에
+  // 갑자기 '낮음'(예전 저사양 그래픽)으로 떨어지지 않도록 연속 측정·여유 임계값을 둔다.
+  let fAcc = 0, fN = 0, warm = 2.5, fastT = 0, downFromHigh = false, slowLow = 0, slowCnt = 0;
   F.tick = dt => {
+    if (typeof paused !== 'undefined' && paused) return;
+    if (typeof A3D !== 'undefined' && !A3D.done) { warm = Math.max(warm, 1.5); return; }
+    if (typeof RA !== 'undefined' && RA.started && !RA.done) { warm = Math.max(warm, 1.5); return; }
+    if (dt > 0.085) return; // 탭 복귀·GC 단발 끊김은 평균에서 제외
     if (warm > 0) { warm -= dt; return; } // 단계 바뀐 직후(셰이더 컴파일 끊김)는 재지 않음
     fAcc += dt; fN++;
     if (fAcc < 2.5) return;
     const avg = fAcc / fN; fAcc = 0; fN = 0;
     F.avgMs = Math.round(avg * 1000 * 10) / 10;
-    const slow = avg > 1 / 38;
+    const slowHigh = avg > 1 / 25;   // 25fps 미만일 때만 높음 → 중간
+    const slowMed = avg > 1 / 16;    // 16fps 미만일 때만 중간 → 낮음 (30fps 기기에서 낮음으로 떨어지지 않게!)
+    const slowCrit = avg > 1 / 11;   // 11fps 미만일 때만 자동 절전
     if (F.setting === 'auto' && !F.quiet) {
-      if (slow && F.tier === 'low' && F.quietPref === null) { // 낮음으로도 느리다 = 약한 GPU → 조용히 켬 (저장은 안 함: 자동 판단)
+      if (F.tier === 'low' && slowCrit && F.quietPref === null) {
         if (++slowLow >= 2) { F.weak = 'slow'; setQuiet(true, false); return; }
+      } else slowLow = 0;
+      if ((F.tier === 'high' && slowHigh) || (F.tier === 'medium' && slowMed)) {
+        if (++slowCnt >= 2) {
+          slowCnt = 0;
+          if (F.tier === 'high') { downFromHigh = true; apply('medium'); return; }
+          if (F.tier === 'medium') { apply('low'); return; }
+        }
+      } else {
+        slowCnt = 0;
+        if (F.tier === 'medium' && !downFromHigh && avg < 1 / 52) {
+          fastT += 2.5; if (fastT >= 5.0) { fastT = 0; apply('high'); return; }
+        } else fastT = 0;
       }
-      if (slow) {
-        if (F.tier === 'high') { downFromHigh = true; apply('medium'); return; }
-        if (F.tier === 'medium') { apply('low'); return; }
-      } else if (F.tier === 'medium' && !downFromHigh && avg < 1 / 56) {
-        fastT += 2.5; if (fastT >= 7.5) { fastT = 0; apply('high'); return; }
-      } else fastT = 0;
     }
-    if (slow && R3D.pr > 1 && R3D.autoRes) { R3D.pr = Math.max(1, R3D.pr - 0.25); renderer.setPixelRatio(R3D.pr); renderer.setSize(VW, VH, false); }
+    if (slowMed && R3D.pr > 1.25 && R3D.autoRes) { R3D.pr = Math.max(1.25, R3D.pr - 0.25); renderer.setPixelRatio(R3D.pr); renderer.setSize(VW, VH, false); }
   };
+
+  F.onRestore = () => { built = ''; apply(F.tier); };
 
   F.init = () => {
     renderer = R3D.renderer;
@@ -286,7 +304,9 @@ void main() {
     if (WEAK_GPU.test(F.gpu) || !F.hdr) F.weak = 'gpu';
     F.quiet = q !== null ? q : (s === 'auto' && !!F.weak); QUIET = F.quiet;
     if (F.quiet && typeof resize === 'function') resize();
-    apply(s === 'auto' ? (F.hdr ? 'medium' : 'low') : (s !== 'low' && !F.hdr) ? 'low' : s);
+    const isDesktop = typeof matchMedia === 'function' && !matchMedia('(pointer: coarse)').matches;
+    const autoTier = !F.hdr ? 'low' : (!F.weak && isDesktop) ? 'high' : 'medium';
+    apply(s === 'auto' ? autoTier : (s !== 'low' && !F.hdr) ? 'low' : s);
     R3D.onResize.push(() => { built = ''; });
   };
 
